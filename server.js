@@ -671,6 +671,119 @@ bot.onText(
 );
 
 // =========================
+// OWNER ADMIN COMMANDS
+// =========================
+
+function isOwner(msg) {
+    return String(msg.from?.id) === OWNER_TELEGRAM_ID;
+}
+
+async function sendOwnerOnlyMessage(msg) {
+    if (!isOwner(msg)) {
+        await bot.sendMessage(msg.chat.id, "⛔ Эта команда доступна только владельцу.");
+        return false;
+    }
+    return true;
+}
+
+bot.onText(/^\/admin(?:@\w+)?$/i, async (msg) => {
+    if (!(await sendOwnerOnlyMessage(msg))) return;
+    await bot.sendMessage(
+        msg.chat.id,
+        "🔐 Панель администратора\n\n" +
+        "/gift 50 — начислить себе кредиты\n" +
+        "/balance — посмотреть свой баланс\n" +
+        "/userinfo ID — информация о пользователе\n" +
+        "/add ID 100 — начислить пользователю кредиты\n" +
+        "/take ID 50 — снять кредиты у пользователя"
+    );
+});
+
+bot.onText(/^\/balance(?:@\w+)?$/i, async (msg) => {
+    if (!(await sendOwnerOnlyMessage(msg))) return;
+    try {
+        await ensureUser(msg.from);
+        const balance = await getCredits(msg.from.id);
+        await bot.sendMessage(msg.chat.id, `💰 Твой баланс: ${balance} кредитов.`);
+    } catch (error) {
+        console.error("/balance error:", error);
+        await bot.sendMessage(msg.chat.id, "❌ Не удалось получить баланс.");
+    }
+});
+
+bot.onText(/^\/userinfo(?:@\w+)?\s+(\d{5,20})$/i, async (msg, match) => {
+    if (!(await sendOwnerOnlyMessage(msg))) return;
+    try {
+        const result = await pool.query(
+            "SELECT telegram_id, username, first_name, credits, created_at FROM users WHERE telegram_id = $1",
+            [match[1]]
+        );
+        if (result.rows.length === 0) {
+            await bot.sendMessage(msg.chat.id, "Пользователь не найден в базе deevik.");
+            return;
+        }
+        const user = result.rows[0];
+        await bot.sendMessage(
+            msg.chat.id,
+            "👤 Информация о пользователе\n\n" +
+            `🆔 ID: ${user.telegram_id}\n` +
+            `📛 Имя: ${user.first_name || "не указано"}\n` +
+            `🔗 Username: ${user.username ? "@" + user.username : "не указан"}\n` +
+            `💰 Кредиты: ${user.credits}\n` +
+            `📅 Регистрация: ${new Date(user.created_at).toLocaleString("ru-RU")}`
+        );
+    } catch (error) {
+        console.error("/userinfo error:", error);
+        await bot.sendMessage(msg.chat.id, "❌ Не удалось загрузить пользователя.");
+    }
+});
+
+bot.onText(/^\/add(?:@\w+)?\s+(\d{5,20})\s+(\d+)$/i, async (msg, match) => {
+    if (!(await sendOwnerOnlyMessage(msg))) return;
+    try {
+        const amount = Number(match[2]);
+        if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1000000000) {
+            await bot.sendMessage(msg.chat.id, "Укажи сумму от 1 до 1 000 000 000. Пример: /add 123456789 100");
+            return;
+        }
+        const targetId = match[1];
+        await pool.query(
+            "INSERT INTO users (telegram_id, credits) VALUES ($1, 0) ON CONFLICT (telegram_id) DO NOTHING",
+            [targetId]
+        );
+        await addCredits(targetId, amount);
+        const balance = await getCredits(targetId);
+        await bot.sendMessage(msg.chat.id, `✅ Пользователю ${targetId} начислено ${amount} кредитов. Баланс: ${balance}.`);
+    } catch (error) {
+        console.error("/add error:", error);
+        await bot.sendMessage(msg.chat.id, "❌ Не удалось начислить кредиты.");
+    }
+});
+
+bot.onText(/^\/take(?:@\w+)?\s+(\d{5,20})\s+(\d+)$/i, async (msg, match) => {
+    if (!(await sendOwnerOnlyMessage(msg))) return;
+    try {
+        const amount = Number(match[2]);
+        if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1000000000) {
+            await bot.sendMessage(msg.chat.id, "Укажи сумму от 1 до 1 000 000 000. Пример: /take 123456789 50");
+            return;
+        }
+        const result = await pool.query(
+            "UPDATE users SET credits = credits - $1, updated_at = NOW() WHERE telegram_id = $2 AND credits >= $1 RETURNING credits",
+            [amount, match[1]]
+        );
+        if (result.rows.length === 0) {
+            await bot.sendMessage(msg.chat.id, "❌ Пользователь не найден или у него недостаточно кредитов. Баланс не изменён.");
+            return;
+        }
+        await bot.sendMessage(msg.chat.id, `✅ С пользователя ${match[1]} снято ${amount} кредитов. Остаток: ${result.rows[0].credits}.`);
+    } catch (error) {
+        console.error("/take error:", error);
+        await bot.sendMessage(msg.chat.id, "❌ Не удалось снять кредиты.");
+    }
+});
+
+// =========================
 // HELP
 // =========================
 
