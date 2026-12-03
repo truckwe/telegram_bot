@@ -845,18 +845,18 @@ bot.onText(/^\/take(?:@\w+)?\s+(@?[a-zA-Z0-9_]{5,32}|\d{5,20})\s+(\d+)$/i, async
 // =========================
 // OWNER STATUS, API, HISTORY AND BROADCAST
 // =========================
-bot.onText(/^\\/status(?:@\\w+)?$/i, async (msg) => {
+bot.onText(/^\/status(?:@\w+)?$/i, async (msg) => {
     if (!(await sendOwnerOnlyMessage(msg))) return;
     try {
         await pool.query("SELECT 1");
         const me = await bot.getMe();
         await bot.sendMessage(msg.chat.id,
-            "📊 Статус deevik\\n\\n" +
-            "🤖 Telegram-бот: работает\\n" +
-            "🗄️ Neon DB: подключена\\n" +
-            `💬 Groq AI: ключ ${groqApiKey ? "настроен" : "не найден"}\\n` +
-            `🎨 Cloudflare Images: ${cloudflareAccountId && cloudflareApiToken ? "ключи настроены" : "не настроен"}\\n` +
-            `🆔 Бот: @${me.username}\\n\\n` +
+            "📊 Статус deevik\n\n" +
+            "🤖 Telegram-бот: работает\n" +
+            "🗄️ Neon DB: подключена\n" +
+            `💬 Groq AI: ключ ${groqApiKey ? "настроен" : "не найден"}\n` +
+            `🎨 Cloudflare Images: ${cloudflareAccountId && cloudflareApiToken ? "ключи настроены" : "не настроен"}\n` +
+            `🆔 Бот: @${me.username}\n\n` +
             "Это проверка подключения и настроек, а не гарантия доступности внешних API в каждый момент."
         );
     } catch (error) {
@@ -865,23 +865,23 @@ bot.onText(/^\\/status(?:@\\w+)?$/i, async (msg) => {
     }
 });
 
-bot.onText(/^\\/apis(?:@\\w+)?$/i, async (msg) => {
+bot.onText(/^\/apis(?:@\w+)?$/i, async (msg) => {
     if (!(await sendOwnerOnlyMessage(msg))) return;
     await bot.sendMessage(msg.chat.id,
-        "🔌 Настройки API\\n\\n" +
-        `💬 Groq API: ${groqApiKey ? "✅ ключ добавлен" : "❌ ключ отсутствует"}\\n` +
-        `🎨 Cloudflare Account ID: ${cloudflareAccountId ? "✅ добавлен" : "❌ отсутствует"}\\n` +
-        `🎨 Cloudflare API Token: ${cloudflareApiToken ? "✅ добавлен" : "❌ отсутствует"}\\n` +
-        `🗄️ Neon Database: ${databaseUrl ? "✅ адрес добавлен" : "❌ отсутствует"}\\n\\n` +
+        "🔌 Настройки API\n\n" +
+        `💬 Groq API: ${groqApiKey ? "✅ ключ добавлен" : "❌ ключ отсутствует"}\n` +
+        `🎨 Cloudflare Account ID: ${cloudflareAccountId ? "✅ добавлен" : "❌ отсутствует"}\n` +
+        `🎨 Cloudflare API Token: ${cloudflareApiToken ? "✅ добавлен" : "❌ отсутствует"}\n` +
+        `🗄️ Neon Database: ${databaseUrl ? "✅ адрес добавлен" : "❌ отсутствует"}\n\n` +
         "🔒 Секретные ключи не показываются в чате."
     );
 });
 
-bot.onText(/^\\/history(?:@\\w+)?(?:\\s+(@?[a-zA-Z0-9_]{5,32}|\\d{5,20}))?$/i, async (msg, match) => {
+bot.onText(/^\/history(?:@\w+)?(?:\s+(@?[a-zA-Z0-9_]{5,32}|\d{5,20}))?$/i, async (msg, match) => {
     if (!(await sendOwnerOnlyMessage(msg))) return;
     try {
         const identifier = match[1] ? match[1].replace(/^@/, "") : null;
-        const isId = identifier && /^\\d+$/.test(identifier);
+        const isId = identifier && /^\d+$/.test(identifier);
         const result = await pool.query(
             !identifier
                 ? "SELECT telegram_id, username, prompt, status, created_at FROM image_generations ORDER BY created_at DESC LIMIT 10"
@@ -895,9 +895,9 @@ bot.onText(/^\\/history(?:@\\w+)?(?:\\s+(@?[a-zA-Z0-9_]{5,32}|\\d{5,20}))?$/i, a
             return;
         }
         const lines = result.rows.map((item, index) =>
-            `${index + 1}. ${item.username ? "@" + item.username : item.telegram_id}\\n📝 ${item.prompt.slice(0, 300)}\\n📌 ${item.status === "success" ? "успешно" : "ошибка"} · ${new Date(item.created_at).toLocaleString("ru-RU")}`
+            `${index + 1}. ${item.username ? "@" + item.username : item.telegram_id}\n📝 ${item.prompt.slice(0, 300)}\n📌 ${item.status === "success" ? "успешно" : "ошибка"} · ${new Date(item.created_at).toLocaleString("ru-RU")}`
         );
-        await sendLongMessage(msg.chat.id, (identifier ? "🖼 Генерации пользователя:" : "🖼 Последние генерации:") + "\\n\\n" + lines.join("\\n\\n"));
+        await sendLongMessage(msg.chat.id, (identifier ? "🖼 Генерации пользователя:" : "🖼 Последние генерации:") + "\n\n" + lines.join("\n\n"));
     } catch (error) {
         console.error("/history error:", error);
         await bot.sendMessage(msg.chat.id, "❌ Не удалось получить историю генераций.");
@@ -920,7 +920,7 @@ async function broadcastToAllUsers(message, prefix) {
     return { total: result.rows.length, sent, failed };
 }
 
-bot.onText(/^\\/(announce|error)(?:@\\w+)?\\s+([\\s\\S]+)$/i, async (msg, match) => {
+bot.onText(/^\/(announce|error)(?:@\w+)?\s+([\s\S]+)$/i, async (msg, match) => {
     if (!(await sendOwnerOnlyMessage(msg))) return;
     const message = match[2].trim();
     if (!message || message.length > 3500) {
@@ -932,10 +932,10 @@ bot.onText(/^\\/(announce|error)(?:@\\w+)?\\s+([\\s\\S]+)$/i, async (msg, match)
         await bot.sendMessage(msg.chat.id, "⏳ Начинаю рассылку всем пользователям бота...");
         const stats = await broadcastToAllUsers(
             message,
-            isError ? "⚠️ Сообщение об ошибке от deevik\\n\\n" : "📢 Объявление от deevik\\n\\n"
+            isError ? "⚠️ Сообщение об ошибке от deevik\n\n" : "📢 Объявление от deevik\n\n"
         );
         await bot.sendMessage(msg.chat.id,
-            `✅ Рассылка завершена.\\n👥 В базе: ${stats.total}\\n📨 Доставлено: ${stats.sent}\\n⚠️ Не доставлено: ${stats.failed}`
+            `✅ Рассылка завершена.\n👥 В базе: ${stats.total}\n📨 Доставлено: ${stats.sent}\n⚠️ Не доставлено: ${stats.failed}`
         );
     } catch (error) {
         console.error("Broadcast error:", error);
