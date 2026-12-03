@@ -633,38 +633,38 @@ bot.onText(
 );
 
 // =========================
+// =========================
 // OWNER SECRET GIFT COMMAND
 // =========================
 
 const OWNER_TELEGRAM_ID = "8281143072";
-const SECRET_GIFT_CODE = "deevikbotbot";
-const SECRET_GIFT_AMOUNT = 50;
 
 bot.onText(
-    /^\/gift50(?:@\w+)?\s+(\S+)$/i,
+    /^\/gift(?:@\w+)?\s+(\d+)$/i,
     async (msg, match) => {
         try {
             if (String(msg.from.id) !== OWNER_TELEGRAM_ID) {
-                await bot.sendMessage(msg.chat.id, "⛔ Эта команда недоступна.");
+                await bot.sendMessage(msg.chat.id, "⛔ Эта команда доступна только владельцу.");
                 return;
             }
 
-            if (match[1] !== SECRET_GIFT_CODE) {
-                await bot.sendMessage(msg.chat.id, "❌ Неверный секретный код.");
+            const amount = Number(match[1]);
+            if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1000000000) {
+                await bot.sendMessage(msg.chat.id, "❌ Укажи целое число от 1 до 1 000 000 000. Например: /gift 50");
                 return;
             }
 
             await ensureUser(msg.from);
-            await addCredits(msg.from.id, SECRET_GIFT_AMOUNT);
+            await addCredits(msg.from.id, amount);
             const balance = await getCredits(msg.from.id);
 
             await bot.sendMessage(
                 msg.chat.id,
-                `🎁 Начислено ${SECRET_GIFT_AMOUNT} кредитов!\n💰 Текущий баланс: ${balance}`,
+                `🎁 Начислено ${amount} кредитов!\n💰 Текущий баланс: ${balance}`,
                 getMainKeyboard()
             );
         } catch (error) {
-            console.error("Secret gift command error:", error);
+            console.error("Owner gift command error:", error);
             await bot.sendMessage(msg.chat.id, "❌ Не удалось начислить кредиты.");
         }
     }
