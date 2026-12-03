@@ -633,6 +633,44 @@ bot.onText(
 );
 
 // =========================
+// OWNER SECRET GIFT COMMAND
+// =========================
+
+const OWNER_TELEGRAM_ID = "8281143072";
+const SECRET_GIFT_CODE = "deevikbotbot";
+const SECRET_GIFT_AMOUNT = 50;
+
+bot.onText(
+    /^\/gift50(?:@\w+)?\s+(\S+)$/i,
+    async (msg, match) => {
+        try {
+            if (String(msg.from.id) !== OWNER_TELEGRAM_ID) {
+                await bot.sendMessage(msg.chat.id, "⛔ Эта команда недоступна.");
+                return;
+            }
+
+            if (match[1] !== SECRET_GIFT_CODE) {
+                await bot.sendMessage(msg.chat.id, "❌ Неверный секретный код.");
+                return;
+            }
+
+            await ensureUser(msg.from);
+            await addCredits(msg.from.id, SECRET_GIFT_AMOUNT);
+            const balance = await getCredits(msg.from.id);
+
+            await bot.sendMessage(
+                msg.chat.id,
+                `🎁 Начислено ${SECRET_GIFT_AMOUNT} кредитов!\n💰 Текущий баланс: ${balance}`,
+                getMainKeyboard()
+            );
+        } catch (error) {
+            console.error("Secret gift command error:", error);
+            await bot.sendMessage(msg.chat.id, "❌ Не удалось начислить кредиты.");
+        }
+    }
+);
+
+// =========================
 // HELP
 // =========================
 
@@ -751,6 +789,11 @@ bot.on(
 
             const text =
                 msg.text.trim();
+
+            // Команды обрабатываются отдельными bot.onText-обработчиками
+            if (text.startsWith("/")) {
+                return;
+            }
 
             // Кнопка Чат
             if (text === "💬 Чат") {
