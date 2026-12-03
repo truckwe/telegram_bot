@@ -50,7 +50,19 @@ async function initDatabase() {
         )
     `);
 
+    await pool.query(`
+        CREATE TABLE IF NOT EXISTS image_generations (
+            id BIGSERIAL PRIMARY KEY,
+            telegram_id TEXT NOT NULL,
+            username TEXT,
+            prompt TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'success',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+    `);
+
     console.log("✅ Neon database connected");
+    console.log("✅ Image generation log ready");
     console.log("✅ Users table ready");
 }
 
@@ -671,6 +683,16 @@ bot.onText(
 );
 
 // =========================
+// IMAGE GENERATION LOG
+// =========================
+async function logImageGeneration(user, prompt, status) {
+    await pool.query(
+        "INSERT INTO image_generations (telegram_id, username, prompt, status) VALUES ($1, $2, $3, $4)",
+        [String(user.id), user.username || null, String(prompt).slice(0, 2000), status]
+    );
+}
+
+// =========================
 // OWNER ADMIN COMMANDS
 // =========================
 
@@ -695,7 +717,12 @@ bot.onText(/^\/admin(?:@\w+)?$/i, async (msg) => {
         "/balance — посмотреть свой баланс\n" +
         "/userinfo ID — информация о пользователе\n" +
         "/add ID 100 — начислить пользователю кредиты\n" +
-        "/take ID 50 — снять кредиты у пользователя"
+        "/take ID 50 — снять кредиты у пользователя\\n" +
+        "/status — статус бота и AI\\n" +
+        "/apis — какие API настроены\\n" +
+        "/history @username — последние генерации фото\\n" +
+        "/announce текст — написать всем\\n" +
+        "/error текст — сообщить всем об ошибке"
     );
 });
 
@@ -812,6 +839,107 @@ bot.onText(/^\/take(?:@\w+)?\s+(@?[a-zA-Z0-9_]{5,32}|\d{5,20})\s+(\d+)$/i, async
     } catch (error) {
         console.error("/take error:", error);
         await bot.sendMessage(msg.chat.id, "❌ Не удалось снять кредиты.");
+    }
+});
+
+// =========================
+// OWNER STATUS, API, HISTORY AND BROADCAST
+// =========================
+bot.onText(/^\\/status(?:@\\w+)?$/i, async (msg) => {
+    if (!(await sendOwnerOnlyMessage(msg))) return;
+    try {
+        await pool.query("SELECT 1");
+        const me = await bot.getMe();
+        await bot.sendMessage(msg.chat.id,
+            "📊 Статус deevik\\n\\n" +
+            "🤖 Telegram-бот: работает\\n" +
+            "🗄️ Neon DB: подключена\\n" +
+            `💬 Groq AI: ключ ${groqApiKey ? "настроен" : "не найден"}\\n` +
+            `🎨 Cloudflare Images: ${cloudflareAccountId && cloudflareApiToken ? "ключи настроены" : "не настроен"}\\n` +
+            `🆔 Бот: @${me.username}\\n\\n` +
+            "Это проверка подключения и настроек, а не гарантия доступности внешних API в каждый момент."
+        );
+    } catch (error) {
+        console.error("/status error:", error);
+        await bot.sendMessage(msg.chat.id, "❌ Не удалось проверить статус базы или Telegram.");
+    }
+});
+
+bot.onText(/^\\/apis(?:@\\w+)?$/i, async (msg) => {
+    if (!(await sendOwnerOnlyMessage(msg))) return;
+    await bot.sendMessage(msg.chat.id,
+        "🔌 Настройки API\\n\\n" +
+        `💬 Groq API: ${groqApiKey ? "✅ ключ добавлен" : "❌ ключ отсутствует"}\\n` +
+        `🎨 Cloudflare Account ID: ${cloudflareAccountId ? "✅ добавлен" : "❌ отсутствует"}\\n` +
+        `🎨 Cloudflare API Token: ${cloudflareApiToken ? "✅ добавлен" : "❌ отсутствует"}\\n` +
+        `🗄️ Neon Database: ${databaseUrl ? "✅ адрес добавлен" : "❌ отсутствует"}\\n\\n` +
+        "🔒 Секретные ключи не показываются в чате."
+    );
+});
+
+bot.onText(/^\\/history(?:@\\w+)?(?:\\s+(@?[a-zA-Z0-9_]{5,32}|\\d{5,20}))?$/i, async (msg, match) => {
+    if (!(await sendOwnerOnlyMessage(msg))) return;
+    try {
+        const identifier = match[1] ? match[1].replace(/^@/, "") : null;
+        const isId = identifier && /^\\d+$/.test(identifier);
+        const result = await pool.query(
+            !identifier
+                ? "SELECT telegram_id, username, prompt, status, created_at FROM image_generations ORDER BY created_at DESC LIMIT 10"
+                : isId
+                    ? "SELECT telegram_id, username, prompt, status, created_at FROM image_generations WHERE telegram_id = $1 ORDER BY created_at DESC LIMIT 10"
+                    : "SELECT telegram_id, username, prompt, status, created_at FROM image_generations WHERE LOWER(username) = LOWER($1) ORDER BY created_at DESC LIMIT 10",
+            identifier ? [identifier] : []
+        );
+        if (!result.rows.length) {
+            await bot.sendMessage(msg.chat.id, "Пока нет записей. История начнёт собираться после обновления бота.");
+            return;
+        }
+        const lines = result.rows.map((item, index) =>
+            `${index + 1}. ${item.username ? "@" + item.username : item.telegram_id}\\n📝 ${item.prompt.slice(0, 300)}\\n📌 ${item.status === "success" ? "успешно" : "ошибка"} · ${new Date(item.created_at).toLocaleString("ru-RU")}`
+        );
+        await sendLongMessage(msg.chat.id, (identifier ? "🖼 Генерации пользователя:" : "🖼 Последние генерации:") + "\\n\\n" + lines.join("\\n\\n"));
+    } catch (error) {
+        console.error("/history error:", error);
+        await bot.sendMessage(msg.chat.id, "❌ Не удалось получить историю генераций.");
+    }
+});
+
+async function broadcastToAllUsers(message, prefix) {
+    const result = await pool.query("SELECT telegram_id FROM users ORDER BY created_at ASC");
+    let sent = 0, failed = 0;
+    for (const row of result.rows) {
+        try {
+            await bot.sendMessage(row.telegram_id, prefix + message);
+            sent++;
+        } catch (error) {
+            failed++;
+            console.error("Broadcast failed:", row.telegram_id, error.message);
+        }
+        await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    return { total: result.rows.length, sent, failed };
+}
+
+bot.onText(/^\\/(announce|error)(?:@\\w+)?\\s+([\\s\\S]+)$/i, async (msg, match) => {
+    if (!(await sendOwnerOnlyMessage(msg))) return;
+    const message = match[2].trim();
+    if (!message || message.length > 3500) {
+        await bot.sendMessage(msg.chat.id, "Напиши текст до 3500 символов после команды.");
+        return;
+    }
+    try {
+        const isError = match[1].toLowerCase() === "error";
+        await bot.sendMessage(msg.chat.id, "⏳ Начинаю рассылку всем пользователям бота...");
+        const stats = await broadcastToAllUsers(
+            message,
+            isError ? "⚠️ Сообщение об ошибке от deevik\\n\\n" : "📢 Объявление от deevik\\n\\n"
+        );
+        await bot.sendMessage(msg.chat.id,
+            `✅ Рассылка завершена.\\n👥 В базе: ${stats.total}\\n📨 Доставлено: ${stats.sent}\\n⚠️ Не доставлено: ${stats.failed}`
+        );
+    } catch (error) {
+        console.error("Broadcast error:", error);
+        await bot.sendMessage(msg.chat.id, "❌ Не удалось выполнить рассылку.");
     }
 });
 
@@ -1054,6 +1182,8 @@ bot.on(
                     imageBuffer = await generateCloudflareImage(text);
                 } catch (imageError) {
                     console.error("Image generation failed:", imageError);
+                    try { await logImageGeneration(msg.from, text, "failed"); }
+                    catch (logError) { console.error("Image log failed:", logError); }
                     const errorText = String(imageError.message || "").toLowerCase();
                     if (
                         errorText.includes("quota") ||
@@ -1102,6 +1232,7 @@ bot.on(
                             contentType: "image/jpeg"
                         }
                     );
+                    await logImageGeneration(msg.from, text, "success");
                 } catch (sendError) {
                     await addCredits(msg.from.id, PHOTO_GENERATION_COST);
                     console.error("Telegram image delivery failed; credits refunded:", sendError);
