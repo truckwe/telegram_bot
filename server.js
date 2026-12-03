@@ -711,12 +711,16 @@ bot.onText(/^\/balance(?:@\w+)?$/i, async (msg) => {
     }
 });
 
-bot.onText(/^\/userinfo(?:@\w+)?\s+(\d{5,20})$/i, async (msg, match) => {
+bot.onText(/^\/userinfo(?:@\w+)?\s+(@?[a-zA-Z0-9_]{5,32}|\d{5,20})$/i, async (msg, match) => {
     if (!(await sendOwnerOnlyMessage(msg))) return;
     try {
+        const target = match[1].replace(/^@/, "");
+        const isId = /^\d+$/.test(target);
         const result = await pool.query(
-            "SELECT telegram_id, username, first_name, credits, created_at FROM users WHERE telegram_id = $1",
-            [match[1]]
+            isId
+                ? "SELECT telegram_id, username, first_name, credits, created_at FROM users WHERE telegram_id = $1"
+                : "SELECT telegram_id, username, first_name, credits, created_at FROM users WHERE LOWER(username) = LOWER($1)",
+            [target]
         );
         if (result.rows.length === 0) {
             await bot.sendMessage(msg.chat.id, "Пользователь не найден в базе deevik.");
@@ -738,7 +742,7 @@ bot.onText(/^\/userinfo(?:@\w+)?\s+(\d{5,20})$/i, async (msg, match) => {
     }
 });
 
-bot.onText(/^\/add(?:@\w+)?\s+(\d{5,20})\s+(\d+)$/i, async (msg, match) => {
+bot.onText(/^\/add(?:@\w+)?\s+(@?[a-zA-Z0-9_]{5,32}|\d{5,20})\s+(\d+)$/i, async (msg, match) => {
     if (!(await sendOwnerOnlyMessage(msg))) return;
     try {
         const amount = Number(match[2]);
@@ -746,21 +750,36 @@ bot.onText(/^\/add(?:@\w+)?\s+(\d{5,20})\s+(\d+)$/i, async (msg, match) => {
             await bot.sendMessage(msg.chat.id, "Укажи сумму от 1 до 1 000 000 000. Пример: /add 123456789 100");
             return;
         }
-        const targetId = match[1];
-        await pool.query(
-            "INSERT INTO users (telegram_id, credits) VALUES ($1, 0) ON CONFLICT (telegram_id) DO NOTHING",
-            [targetId]
-        );
+        const identifier = match[1].replace(/^@/, "");
+        const isId = /^\d+$/.test(identifier);
+        let targetId;
+        if (isId) {
+            targetId = identifier;
+            await pool.query(
+                "INSERT INTO users (telegram_id, credits) VALUES ($1, 0) ON CONFLICT (telegram_id) DO NOTHING",
+                [targetId]
+            );
+        } else {
+            const found = await pool.query(
+                "SELECT telegram_id FROM users WHERE LOWER(username) = LOWER($1)",
+                [identifier]
+            );
+            if (found.rows.length === 0) {
+                await bot.sendMessage(msg.chat.id, "❌ Пользователь с таким username не найден. Он должен хотя бы раз запустить бота.");
+                return;
+            }
+            targetId = found.rows[0].telegram_id;
+        }
         await addCredits(targetId, amount);
         const balance = await getCredits(targetId);
-        await bot.sendMessage(msg.chat.id, `✅ Пользователю ${targetId} начислено ${amount} кредитов. Баланс: ${balance}.`);
+        await bot.sendMessage(msg.chat.id, `✅ Пользователю ${isId ? targetId : "@" + identifier} начислено ${amount} кредитов. Баланс: ${balance}.`);
     } catch (error) {
         console.error("/add error:", error);
         await bot.sendMessage(msg.chat.id, "❌ Не удалось начислить кредиты.");
     }
 });
 
-bot.onText(/^\/take(?:@\w+)?\s+(\d{5,20})\s+(\d+)$/i, async (msg, match) => {
+bot.onText(/^\/take(?:@\w+)?\s+(@?[a-zA-Z0-9_]{5,32}|\d{5,20})\s+(\d+)$/i, async (msg, match) => {
     if (!(await sendOwnerOnlyMessage(msg))) return;
     try {
         const amount = Number(match[2]);
@@ -768,15 +787,28 @@ bot.onText(/^\/take(?:@\w+)?\s+(\d{5,20})\s+(\d+)$/i, async (msg, match) => {
             await bot.sendMessage(msg.chat.id, "Укажи сумму от 1 до 1 000 000 000. Пример: /take 123456789 50");
             return;
         }
-        const result = await pool.query(
-            "UPDATE users SET credits = credits - $1, updated_at = NOW() WHERE telegram_id = $2 AND credits >= $1 RETURNING credits",
-            [amount, match[1]]
+        const identifier = match[1].replace(/^@/, "");
+        const isId = /^\d+$/.test(identifier);
+        const found = await pool.query(
+            isId
+                ? "SELECT telegram_id FROM users WHERE telegram_id = $1"
+                : "SELECT telegram_id FROM users WHERE LOWER(username) = LOWER($1)",
+            [identifier]
         );
-        if (result.rows.length === 0) {
-            await bot.sendMessage(msg.chat.id, "❌ Пользователь не найден или у него недостаточно кредитов. Баланс не изменён.");
+        if (found.rows.length === 0) {
+            await bot.sendMessage(msg.chat.id, "❌ Пользователь не найден в базе deevik.");
             return;
         }
-        await bot.sendMessage(msg.chat.id, `✅ С пользователя ${match[1]} снято ${amount} кредитов. Остаток: ${result.rows[0].credits}.`);
+        const targetId = found.rows[0].telegram_id;
+        const result = await pool.query(
+            "UPDATE users SET credits = credits - $1, updated_at = NOW() WHERE telegram_id = $2 AND credits >= $1 RETURNING credits",
+            [amount, targetId]
+        );
+        if (result.rows.length === 0) {
+            await bot.sendMessage(msg.chat.id, "❌ Недостаточно кредитов. Баланс не изменён.");
+            return;
+        }
+        await bot.sendMessage(msg.chat.id, `✅ С пользователя ${isId ? targetId : "@" + identifier} снято ${amount} кредитов. Остаток: ${result.rows[0].credits}.`);
     } catch (error) {
         console.error("/take error:", error);
         await bot.sendMessage(msg.chat.id, "❌ Не удалось снять кредиты.");
