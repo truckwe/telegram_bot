@@ -9,6 +9,8 @@ const { Pool } = require("pg");
 const token = process.env.BOT_TOKEN;
 const groqApiKey = process.env.GROQ_API_KEY;
 const databaseUrl = process.env.NEON_DATABASE_URL;
+const cloudflareAccountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+const cloudflareApiToken = process.env.CLOUDFLARE_API_TOKEN;
 
 if (!token) {
     console.error("❌ BOT_TOKEN не найден");
@@ -164,14 +166,17 @@ const REQUEST_TIMEOUT_MS = 20000;
 const MAX_HISTORY_MESSAGES = 6;
 const TELEGRAM_MESSAGE_LIMIT = 4000;
 
-// Стоимость одной будущей генерации фото
+// Стоимость одной генерации фото
 const PHOTO_GENERATION_COST = 10;
+const CLOUDFLARE_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
+const IMAGE_REQUEST_TIMEOUT_MS = 120000;
 
 // =========================
 // SESSIONS
 // =========================
 
 const sessions = new Map();
+const imageModeChats = new Set();
 
 function getSession(chatId) {
     const id = String(chatId);
@@ -330,6 +335,64 @@ async function askGroqWithImage(
     ];
 
     return await groqRequest(messages);
+}
+
+// =========================
+// CLOUDFLARE IMAGE GENERATION
+// =========================
+
+async function generateCloudflareImage(prompt) {
+    if (!cloudflareAccountId || !cloudflareApiToken) {
+        throw new Error("Cloudflare не настроен: проверь CLOUDFLARE_ACCOUNT_ID и CLOUDFLARE_API_TOKEN в Render.");
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), IMAGE_REQUEST_TIMEOUT_MS);
+
+    try {
+        const endpoint =
+            `https://api.cloudflare.com/client/v4/accounts/${cloudflareAccountId}/ai/run/${CLOUDFLARE_IMAGE_MODEL}`;
+
+        const response = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+                "Authorization": `Bearer ${cloudflareApiToken}`,
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                prompt: prompt.slice(0, 2000),
+                steps: 4
+            }),
+            signal: controller.signal
+        });
+
+        const data = await response.json().catch(() => ({}));
+
+        if (!response.ok || data.success === false) {
+            const details = (data.errors || [])
+                .map(item => item.message)
+                .filter(Boolean)
+                .join("; ");
+            console.error("Cloudflare Workers AI error:", {
+                status: response.status,
+                errors: data.errors || data
+            });
+            throw new Error(
+                details ||
+                data?.result?.error ||
+                `Cloudflare API вернул HTTP ${response.status}`
+            );
+        }
+
+        const base64Image = data?.result?.image;
+        if (!base64Image || typeof base64Image !== "string") {
+            throw new Error("Cloudflare не вернул изображение.");
+        }
+
+        return Buffer.from(base64Image, "base64");
+    } finally {
+        clearTimeout(timeout);
+    }
 }
 
 // =========================
@@ -549,7 +612,7 @@ bot.onText(
                 "👋 Привет! Я — deevik AI.\n\n" +
                 "💬 Могу общаться с тобой\n" +
                 "📷 Могу анализировать фотографии\n" +
-                "🎨 Скоро появится генератор фото\n" +
+                "🎨 Генератор фото уже доступен через Cloudflare Workers AI\n" +
                 "💰 Для генерации будут использоваться кредиты\n\n" +
                 "Выбери действие ниже 👇",
                 getMainKeyboard()
@@ -691,6 +754,7 @@ bot.on(
 
             // Кнопка Чат
             if (text === "💬 Чат") {
+                imageModeChats.delete(String(chatId));
                 await bot.sendMessage(
                     chatId,
                     "💬 Режим чата включён.\n\nНапиши сообщение, и я отвечу 🤖",
@@ -704,6 +768,7 @@ bot.on(
             if (
                 text === "🎨 Генератор фото"
             ) {
+                imageModeChats.add(String(chatId));
                 const credits =
                     await getCredits(
                         msg.from.id
@@ -715,8 +780,8 @@ bot.on(
                     "🎨 Генератор фото\n\n" +
                     `💰 Твой баланс: ${credits} кредитов\n` +
                     `🖼️ Одна генерация: ${PHOTO_GENERATION_COST} кредитов\n\n` +
-                    "Генератор пока находится в разработке 🚧\n" +
-                    "Скоро здесь появится создание изображений.",
+                    "Отправь текстовое описание изображения. Например: кот-космонавт на Луне, кинематографичный стиль.\n\n" +
+                    "Для выхода нажми «💬 Чат».",
 
                     getMainKeyboard()
                 );
@@ -726,6 +791,7 @@ bot.on(
 
             // Профиль
             if (text === "👤 Профиль") {
+                imageModeChats.delete(String(chatId));
                 const credits =
                     await getCredits(
                         msg.from.id
@@ -747,13 +813,14 @@ bot.on(
 
             // Помощь
             if (text === "ℹ️ Помощь") {
+                imageModeChats.delete(String(chatId));
                 await bot.sendMessage(
                     chatId,
 
                     "ℹ️ Помощь\n\n" +
                     "💬 Чат — общение с AI\n" +
                     "📷 Фото — анализ изображения\n" +
-                    "🎨 Генератор фото — скоро\n" +
+                    "🎨 Генератор фото — создание изображений через Cloudflare\n" +
                     "👤 Профиль — баланс кредитов\n\n" +
                     "🤖 /new — новый чат",
 
@@ -767,6 +834,7 @@ bot.on(
             if (
                 text === "🤖 Новый чат"
             ) {
+                imageModeChats.delete(String(chatId));
                 resetSession(chatId);
 
                 await bot.sendMessage(
@@ -774,6 +842,87 @@ bot.on(
                     "🆕 История очищена. Начинаем новый чат!",
                     getMainKeyboard()
                 );
+
+                return;
+            }
+
+            // Запрос на генерацию изображения
+            if (imageModeChats.has(String(chatId))) {
+                const credits = await getCredits(msg.from.id);
+
+                if (credits < PHOTO_GENERATION_COST) {
+                    await bot.sendMessage(
+                        chatId,
+                        `Недостаточно кредитов. Нужно ${PHOTO_GENERATION_COST}, у тебя ${credits}. Кредиты не списаны.`,
+                        getMainKeyboard()
+                    );
+                    return;
+                }
+
+                await bot.sendChatAction(chatId, "upload_photo");
+
+                let imageBuffer;
+                try {
+                    imageBuffer = await generateCloudflareImage(text);
+                } catch (imageError) {
+                    console.error("Image generation failed:", imageError);
+                    const errorText = String(imageError.message || "").toLowerCase();
+                    if (
+                        errorText.includes("quota") ||
+                        errorText.includes("limit") ||
+                        errorText.includes("billing") ||
+                        errorText.includes("exceeded")
+                    ) {
+                        await bot.sendMessage(
+                            chatId,
+                            "⚠️ Бесплатная квота Cloudflare сейчас исчерпана или ограничена. Резервный генератор пока не подключён. Кредиты не списаны.",
+                            getMainKeyboard()
+                        );
+                    } else {
+                        await bot.sendMessage(
+                            chatId,
+                            "❌ Не удалось создать изображение. Попробуй позже. Кредиты не списаны.",
+                            getMainKeyboard()
+                        );
+                    }
+                    return;
+                }
+
+                const charged = await spendCredits(
+                    msg.from.id,
+                    PHOTO_GENERATION_COST
+                );
+
+                if (!charged) {
+                    await bot.sendMessage(
+                        chatId,
+                        "❌ Не удалось списать кредиты: проверь баланс и повтори запрос. Кредиты не списаны.",
+                        getMainKeyboard()
+                    );
+                    return;
+                }
+
+                try {
+                    await bot.sendPhoto(
+                        chatId,
+                        imageBuffer,
+                        {
+                            caption: `✨ Готово! Списано ${PHOTO_GENERATION_COST} кредитов.`
+                        },
+                        {
+                            filename: "deevik-generated.jpg",
+                            contentType: "image/jpeg"
+                        }
+                    );
+                } catch (sendError) {
+                    await addCredits(msg.from.id, PHOTO_GENERATION_COST);
+                    console.error("Telegram image delivery failed; credits refunded:", sendError);
+                    await bot.sendMessage(
+                        chatId,
+                        "❌ Изображение создалось, но Telegram не смог его отправить. Кредиты возвращены.",
+                        getMainKeyboard()
+                    );
+                }
 
                 return;
             }
